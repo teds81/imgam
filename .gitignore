@@ -1,0 +1,38 @@
+
+# Dépendances Node.js
+node_modules/
+**/node_modules/
+
+# Fichiers de compilation
+dist/
+**/dist/
+
+# Variables d'environnement et identifiants
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!.env.*.example
+!**/.env.example
+!**/.env.*.example
+
+# Fichiers temporaires
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Documents et fichiers étudiants de test
+documents-test/
+server/uploads/*
+!server/uploads/.gitkeep
+
+# Sauvegardes de bases de données
+imgam_school.sql
+database-backup*.sql
+*-backup.sql
+*.sql.zip
+
+# Vercel
+.vercel/
