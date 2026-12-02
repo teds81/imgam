@@ -3,7 +3,7 @@ import { GraduationCap, Music2, Trophy, Users } from 'lucide-react';
 import { api } from '../lib/api';
 
 type Item = {
-  id: number;
+  id: number | string;
   section: 'parcours' | 'vie_etudiante';
   category: string;
   title: string;
@@ -35,10 +35,14 @@ const LIFE_ORDER = [
 
 export default function StudentProfile() {
   const [profile, setProfile] = useState<Profile>(null);
+  const [error, setError] = useState('');
   useEffect(() => {
     api<NonNullable<Profile>>('/student/profile')
-      .then(setProfile)
-      .catch(() => undefined);
+      .then((value) => {
+        setProfile(value);
+        setError('');
+      })
+      .catch((e: any) => setError(e.message || 'Le profil étudiant est indisponible.'));
   }, []);
 
   const s = profile?.student;
@@ -50,6 +54,7 @@ export default function StudentProfile() {
 
   return (
     <>
+      {error && <p className="notice error">Profil et vie étudiante non chargés : {error}</p>}
       <div className="dash-panel">
         <h3>
           <GraduationCap /> Mon profil académique

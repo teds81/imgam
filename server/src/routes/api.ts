@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import multer from 'multer';
 import { BulletinImportService } from '../services/bulletin-import.service';
 import { sendContactMail } from '../services/mailer';
 import fs from 'node:fs';
@@ -6,7 +7,25 @@ import path from 'node:path';
 import { pool } from '../db';
 import { LAST_KNOWN_MATRICULE, isValidMatricule, normalizeMatricule } from '../matricule';
 import { AuthRequest, authenticate, allowRoles } from '../middleware/auth';
+import { extractDocument } from '../services/content-import.service';
 const router = Router();
+const contentImportUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 40 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) =>
+    file.mimetype === 'application/pdf' || file.originalname.toLowerCase().endsWith('.pdf')
+      ? cb(null, true)
+      : cb(new Error('Choisissez un fichier PDF.')),
+});
+function receiveContentImport(req: any, res: any, next: any) {
+  contentImportUpload.single('file')(req, res, (error: any) => {
+    if (!error) return next();
+    const tooLarge = error.code === 'LIMIT_FILE_SIZE';
+    return res.status(tooLarge ? 413 : 400).json({
+      message: tooLarge ? 'Le PDF dépasse la limite de 40 Mo.' : error.message || 'PDF invalide.',
+    });
+  });
+}
 /** Prochain matricule libre : 5 chiffres, à partir de 50118 (le dernier connu est 50117). */
 async function nextMatricule(conn: any): Promise<string> {
   const [[a]]: any = await conn.query(
@@ -73,6 +92,34 @@ router.post('/contact', async (req, res) => {
   }
 });
 router.use(authenticate);
+router.post(
+  '/admin/content-import/parse',
+  allowRoles('admin', 'staff'),
+  receiveContentImport,
+  async (req, res) => {
+    try {
+      if (req.file) {
+        if (req.file.buffer.subarray(0, 5).toString() !== '%PDF-')
+          return res
+            .status(400)
+            .json({ message: 'Le fichier sélectionné ne semble pas être un PDF valide.' });
+        return res.json(await extractDocument(req.file.buffer));
+      }
+      const text = String(req.body?.text || '').trim();
+      if (!text) return res.status(400).json({ message: 'Collez du texte ou choisissez un PDF.' });
+      if (text.length > 30000)
+        return res
+          .status(413)
+          .json({ message: 'Le texte dépasse la limite de 30 000 caractères.' });
+      return res.json({ text, tables: [], scanned: false, pagesOcr: 0, warning: null });
+    } catch (error: any) {
+      console.error('Import de contenu impossible', error);
+      return res
+        .status(422)
+        .json({ message: error?.message || 'Le document n’a pas pu être analysé.' });
+    }
+  }
+);
 const tables: Record<string, string> = {
   students:
     'SELECT s.id,u.full_name,u.email,u.status,s.matricule,s.phone,s.level,s.academic_year,p.title AS program FROM students s JOIN users u ON u.id=s.user_id LEFT JOIN programs p ON p.id=s.program_id',
@@ -95,6 +142,9 @@ const tables: Record<string, string> = {
     'SELECT a.*,u.full_name,c.title AS course,s.matricule FROM attendance a JOIN students s ON s.id=a.student_id JOIN users u ON u.id=s.user_id JOIN courses c ON c.id=a.course_id',
   timetable:
     'SELECT t.*,c.title AS course,p.title AS program FROM timetable t JOIN courses c ON c.id=t.course_id LEFT JOIN programs p ON p.id=t.program_id',
+  academic_calendar: 'SELECT * FROM academic_calendar ORDER BY starts_on DESC',
+  exam_schedule:
+    'SELECT e.*,c.title AS course,c.code,p.title AS program FROM exam_schedule e JOIN courses c ON c.id=e.course_id LEFT JOIN programs p ON p.id=e.program_id ORDER BY e.exam_date,e.start_time',
   notifications: 'SELECT * FROM notifications ORDER BY created_at DESC',
   course_assignments:
     'SELECT ca.*,u.full_name,s.matricule,c.title AS course FROM course_assignments ca JOIN students s ON s.id=ca.student_id JOIN users u ON u.id=s.user_id JOIN courses c ON c.id=ca.course_id ORDER BY ca.assigned_at DESC',
@@ -261,11 +311,104 @@ router.put('/admin/enrollments/:id/review', allowRoles('admin', 'staff'), async 
     conn.release();
   }
 });
+router.post('/admin/demo-schedules', allowRoles('admin'), async (req: AuthRequest, res) => {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[program]]: any = await conn.query(
+      "SELECT id FROM programs WHERE slug='banque' LIMIT 1"
+    );
+    if (!program) {
+      await conn.rollback();
+      return res.status(400).json({ message: 'La formation Banque doit exister avant le chargement.' });
+    }
+
+    const examples = [
+      { code: 'DEMO-BANQUE-GESTION', title: 'Gestion bancaire', day: 1, exam: '2026-12-03', examStart: '08:00:00', examEnd: '10:00:00', room: 'B-201' },
+      { code: 'DEMO-BANQUE-ANALYSE', title: 'Analyse financière', day: 3, exam: '2026-12-07', examStart: '10:00:00', examEnd: '12:00:00', room: 'B-204' },
+      { code: 'DEMO-BANQUE-TECHNIQUES', title: 'Techniques bancaires', day: 5, exam: '2026-12-10', examStart: '08:00:00', examEnd: '10:00:00', room: 'B-105' },
+    ];
+    for (const item of examples) {
+      const [[existing]]: any = await conn.query('SELECT id FROM courses WHERE code=? LIMIT 1', [item.code]);
+      let courseId = existing?.id;
+      if (courseId) {
+        await conn.query("UPDATE courses SET title=?,program_id=?,semester='L3',status='published' WHERE id=?", [item.title, program.id, courseId]);
+      } else {
+        const [created]: any = await conn.query(
+          "INSERT INTO courses(program_id,title,code,description,semester,status) VALUES(?,?,?,'Donnée fictive de démonstration','L3','published')",
+          [program.id, item.title, item.code]
+        );
+        courseId = created.insertId;
+      }
+      await conn.query(
+        'INSERT INTO timetable(course_id,program_id,day_of_week,start_time,end_time,room) VALUES(?,?,?, ?,?,?) ON DUPLICATE KEY UPDATE room=VALUES(room)',
+        [courseId, program.id, item.day, item.day === 3 ? '10:15:00' : '08:00:00', item.day === 3 ? '12:15:00' : '10:00:00', item.room]
+      );
+      await conn.query(
+        "INSERT INTO exam_schedule(course_id,program_id,exam_date,start_time,end_time,room,exam_type,status) VALUES(?,?,?, ?,?,?, 'Examen de démonstration','published') ON DUPLICATE KEY UPDATE room=VALUES(room),status='published',exam_type=VALUES(exam_type)",
+        [courseId, program.id, item.exam, item.examStart, item.examEnd, item.room]
+      );
+    }
+    await conn.query(
+      "INSERT INTO academic_calendar(title,academic_year,starts_on,ends_on,description,status) SELECT 'Calendrier académique fictif de test','2026-2027','2026-09-01','2027-07-31','Exemple fictif destiné aux essais de l’espace étudiant. Dates à confirmer par l’administration.', 'published' WHERE NOT EXISTS (SELECT 1 FROM academic_calendar WHERE title='Calendrier académique fictif de test' AND academic_year='2026-2027')"
+    );
+    await conn.query(
+      "UPDATE academic_calendar SET status='published',starts_on='2026-09-01',ends_on='2027-07-31',description='Exemple fictif destiné aux essais de l’espace étudiant. Dates à confirmer par l’administration.' WHERE title='Calendrier académique fictif de test' AND academic_year='2026-2027'"
+    );
+    await conn.query(
+      "INSERT INTO student_life(section,title,description,sort_order,status) SELECT 'sport','Activité sportive fictive de test','Donnée inventée pour vérifier l’affichage de la vie étudiante.',900,'published' WHERE NOT EXISTS (SELECT 1 FROM student_life WHERE title='Activité sportive fictive de test')"
+    );
+    await conn.query(
+      "INSERT INTO student_life(section,title,description,sort_order,status) SELECT 'musique','Atelier musique fictif de test','Exemple de club musical inventé pour les essais.',901,'published' WHERE NOT EXISTS (SELECT 1 FROM student_life WHERE title='Atelier musique fictif de test')"
+    );
+    await conn.query(
+      "INSERT INTO resources(title,description,file_url,resource_type,visibility) SELECT 'Guide pédagogique fictif de test','Support de démonstration pour vérifier la rubrique Ressources pédagogiques.','/assets/guide-pedagogique-test.pdf','PDF','students' WHERE NOT EXISTS (SELECT 1 FROM resources WHERE title='Guide pédagogique fictif de test')"
+    );
+    const [[demoStudent]]: any = await conn.query(
+      "SELECT id FROM students WHERE matricule='00001' LIMIT 1"
+    );
+    if (demoStudent) {
+      await conn.query(
+        "UPDATE students SET program_id=?,level='L3',academic_year='2026-2027' WHERE id=?",
+        [program.id, demoStudent.id]
+      );
+      const journey = [
+        ['2024-2025', 'L1 Banque — parcours de démonstration'],
+        ['2025-2026', 'L2 Banque — parcours de démonstration'],
+        ['2026-2027', 'L3 Banque — année en cours (donnée fictive)'],
+      ];
+      for (const [year, title] of journey) {
+        await conn.query(
+          "INSERT INTO student_profile_items(student_id,section,category,title,details,academic_year) SELECT ?,'parcours','etude',?,'Information fictive chargée pour les essais.',? WHERE NOT EXISTS (SELECT 1 FROM student_profile_items WHERE student_id=? AND section='parcours' AND title=? AND academic_year=?)",
+          [demoStudent.id, title, year, demoStudent.id, title, year]
+        );
+      }
+    }
+    await conn.commit();
+    await audit(req, 'create', 'demo_schedules', null, { academic_year: '2026-2027' });
+    res.json({ message: 'Exemples fictifs chargés : emploi de cours, calendrier, examens, vie étudiante, ressource et parcours de Teddy si son matricule de test 00001 existe.' });
+  } catch (error) {
+    await conn.rollback();
+    console.error(error);
+    res.status(500).json({ message: 'Impossible de charger les exemples de démonstration.' });
+  } finally {
+    conn.release();
+  }
+});
+
 router.post('/admin/:resource', allowRoles('admin', 'staff'), async (req: AuthRequest, res) => {
   const r = req.params.resource;
   const allowed: Record<string, string[]> = {
     programs: ['title', 'slug', 'degree', 'duration', 'description', 'image_url', 'status'],
-    partners: ['name', 'website', 'logo_url', 'description', 'partner_type', 'status', 'sort_order'],
+    partners: [
+      'name',
+      'website',
+      'logo_url',
+      'description',
+      'partner_type',
+      'status',
+      'sort_order',
+    ],
     courses: ['program_id', 'title', 'code', 'description', 'teacher', 'semester', 'status'],
     news: ['title', 'slug', 'category', 'summary', 'body', 'image_url', 'published_at', 'status'],
     events: ['title', 'description', 'event_date', 'location', 'image_url', 'status'],
@@ -282,6 +425,17 @@ router.post('/admin/:resource', allowRoles('admin', 'staff'), async (req: AuthRe
       'end_time',
       'room',
       'teacher',
+    ],
+    academic_calendar: ['title', 'academic_year', 'starts_on', 'ends_on', 'description', 'status'],
+    exam_schedule: [
+      'course_id',
+      'program_id',
+      'exam_date',
+      'start_time',
+      'end_time',
+      'room',
+      'exam_type',
+      'status',
     ],
     notifications: ['user_id', 'title', 'message', 'kind'],
     student_registry: ['matricule', 'full_name', 'program_id', 'level', 'academic_year'],
@@ -305,19 +459,55 @@ router.post('/admin/:resource', allowRoles('admin', 'staff'), async (req: AuthRe
     return res.status(400).json({ message: 'Statut de présence invalide.' });
   if (
     r === 'timetable' &&
-    (Number(req.body.day_of_week) < 1 ||
+    (!req.body.course_id ||
+      !String(req.body.room || '').trim() ||
+      !req.body.start_time ||
+      !req.body.end_time ||
+      Number(req.body.day_of_week) < 1 ||
       Number(req.body.day_of_week) > 7 ||
       String(req.body.end_time) <= String(req.body.start_time))
   )
     return res.status(400).json({ message: 'Vérifiez le jour et les horaires du cours.' });
+  if (
+    r === 'exam_schedule' &&
+    (!req.body.course_id ||
+      !String(req.body.room || '').trim() ||
+      !req.body.exam_date ||
+      !req.body.start_time ||
+      !req.body.end_time ||
+      String(req.body.end_time) <= String(req.body.start_time))
+  )
+    return res.status(400).json({ message: 'Vérifiez la date et les horaires de l’examen.' });
+  if (
+    r === 'academic_calendar' &&
+    (!req.body.starts_on ||
+      (req.body.ends_on && String(req.body.ends_on) < String(req.body.starts_on)))
+  )
+    return res.status(400).json({ message: 'Vérifiez les dates du calendrier académique.' });
   try {
-    const [result]: any = await pool.query(
-      `INSERT INTO ${r} (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`,
-      keys.map((k) => dbValue(k, req.body[k]))
-    );
+    const values = keys.map((k) => dbValue(k, req.body[k]));
+    const isRoomSchedule = r === 'timetable' || r === 'exam_schedule';
+    let result: any;
+    if (isRoomSchedule) {
+      const updateKeys = keys.filter((key) => key === 'room');
+      const assignments = [
+        'id=LAST_INSERT_ID(id)',
+        ...updateKeys.map((key) => `${key}=VALUES(${key})`),
+      ];
+      [result] = await pool.query(
+        `INSERT INTO ${r} (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')}) ON DUPLICATE KEY UPDATE ${assignments.join(',')}`,
+        values
+      );
+    } else {
+      [result] = await pool.query(
+        `INSERT INTO ${r} (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`,
+        values
+      );
+    }
+    const replaced = isRoomSchedule && result.affectedRows !== 1;
     await audit(
       req,
-      'create',
+      replaced ? 'update' : 'create',
       r,
       result.insertId,
       keys.reduce((o: any, k) => {
@@ -338,7 +528,12 @@ router.post('/admin/:resource', allowRoles('admin', 'staff'), async (req: AuthRe
           'academic',
         ]);
     }
-    res.status(201).json({ id: result.insertId, message: 'Enregistrement créé.' });
+    res.status(201).json({
+      id: result.insertId,
+      message: replaced
+        ? 'La salle a été mise à jour pour ce cours et ce créneau.'
+        : 'Enregistrement créé.',
+    });
   } catch (e: any) {
     console.error(e);
     res.status(400).json({ message: 'Données invalides ou relation manquante.' });
@@ -357,7 +552,15 @@ router.put('/admin/:resource/:id', allowRoles('admin', 'staff'), async (req: Aut
     users: ['full_name', 'email', 'role', 'status'],
     messages: ['status'],
     programs: ['title', 'slug', 'degree', 'duration', 'description', 'image_url', 'status'],
-    partners: ['name', 'website', 'logo_url', 'description', 'partner_type', 'status', 'sort_order'],
+    partners: [
+      'name',
+      'website',
+      'logo_url',
+      'description',
+      'partner_type',
+      'status',
+      'sort_order',
+    ],
     courses: ['program_id', 'title', 'code', 'description', 'teacher', 'semester', 'status'],
     news: ['title', 'slug', 'category', 'summary', 'body', 'image_url', 'published_at', 'status'],
     events: ['title', 'description', 'event_date', 'location', 'image_url', 'status'],
@@ -375,6 +578,19 @@ router.put('/admin/:resource/:id', allowRoles('admin', 'staff'), async (req: Aut
       'room',
       'teacher',
     ],
+    academic_calendar: ['title', 'academic_year', 'starts_on', 'ends_on', 'description', 'status'],
+    exam_schedule: [
+      'course_id',
+      'program_id',
+      'exam_date',
+      'start_time',
+      'end_time',
+      'room',
+      'exam_type',
+      'status',
+    ],
+    academic_years: ['label', 'starts_on', 'ends_on', 'is_current', 'status'],
+    course_assignments: ['course_id', 'student_id', 'academic_year'],
     notifications: ['title', 'message', 'kind', 'is_read'],
     enrollments: ['academic_year', 'status'],
     student_registry: ['full_name', 'program_id', 'level', 'academic_year'],
@@ -383,6 +599,28 @@ router.put('/admin/:resource/:id', allowRoles('admin', 'staff'), async (req: Aut
   if (!cols) return res.status(403).json({ message: 'Modification non autorisée.' });
   const keys = cols.filter((k) => req.body[k] !== undefined);
   if (!keys.length) return res.status(400).json({ message: 'Aucune modification fournie.' });
+  if (
+    ['timetable', 'exam_schedule'].includes(r) &&
+    req.body.room !== undefined &&
+    !String(req.body.room || '').trim()
+  )
+    return res.status(400).json({ message: 'Une salle doit être indiquée pour ce créneau.' });
+  if (
+    r === 'exam_schedule' &&
+    req.body.start_time !== undefined &&
+    req.body.end_time !== undefined &&
+    String(req.body.end_time) <= String(req.body.start_time)
+  )
+    return res
+      .status(400)
+      .json({ message: 'L’heure de fin de l’examen doit suivre l’heure de début.' });
+  if (
+    r === 'academic_calendar' &&
+    req.body.starts_on &&
+    req.body.ends_on &&
+    String(req.body.ends_on) < String(req.body.starts_on)
+  )
+    return res.status(400).json({ message: 'La date de fin doit suivre la date de début.' });
   if (
     r === 'grades' &&
     req.body.score !== undefined &&
@@ -434,6 +672,9 @@ router.delete('/admin/:resource/:id', allowRoles('admin'), async (req: AuthReque
       'grades',
       'attendance',
       'timetable',
+      'academic_calendar',
+      'exam_schedule',
+      'academic_years',
       'pages',
       'student_life',
       'course_assignments',
@@ -464,6 +705,15 @@ router.delete('/admin/:resource/:id', allowRoles('admin'), async (req: AuthReque
       .json({ message: 'Suppression impossible : cet élément est peut-être utilisé ailleurs.' });
   }
 });
+router.delete('/admin/audit-logs', allowRoles('admin'), async (req: AuthRequest, res) => {
+  try {
+    const [result]: any = await pool.query('DELETE FROM audit_logs');
+    res.json({ message: 'Historique supprimé.', deletedRows: result.affectedRows });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: 'Impossible de supprimer l’historique.' });
+  }
+});
 router.get(
   '/student/me',
   allowRoles('student', 'admin', 'staff'),
@@ -479,6 +729,26 @@ router.get(
     }
   }
 );
+router.get('/student/schedules', allowRoles('student'), async (req: AuthRequest, res) => {
+  try {
+    const [[student]]: any = await pool.query(
+      'SELECT id,program_id FROM students WHERE user_id=?',
+      [req.user!.id]
+    );
+    if (!student) return res.status(404).json({ message: 'Profil étudiant introuvable.' });
+    const [schedule]: any = await pool.query(
+      'SELECT t.*,c.title AS course,c.code AS course_code FROM timetable t JOIN courses c ON c.id=t.course_id WHERE (t.program_id IS NULL OR t.program_id=?) ORDER BY t.day_of_week,t.start_time',
+      [student.program_id]
+    );
+    const [exams]: any = await pool.query(
+      "SELECT e.*,c.title AS course,c.code AS course_code FROM exam_schedule e JOIN courses c ON c.id=e.course_id WHERE e.status='published' AND (e.program_id IS NULL OR e.program_id=?) ORDER BY e.exam_date,e.start_time",
+      [student.program_id]
+    );
+    res.json({ schedule, exams });
+  } catch {
+    res.status(500).json({ message: 'Les emplois de cours et d’examens sont indisponibles.' });
+  }
+});
 router.get('/student/dashboard', allowRoles('student'), async (req: AuthRequest, res) => {
   try {
     const [[student]]: any = await pool.query('SELECT id FROM students WHERE user_id=?', [
@@ -498,7 +768,14 @@ router.get('/student/dashboard', allowRoles('student'), async (req: AuthRequest,
       [student.id]
     );
     const [schedule]: any = await pool.query(
-      'SELECT t.*,c.title AS course FROM timetable t JOIN courses c ON c.id=t.course_id WHERE t.program_id=(SELECT program_id FROM students WHERE id=?) ORDER BY day_of_week,start_time',
+      'SELECT t.*,c.title AS course,c.code AS course_code FROM timetable t JOIN courses c ON c.id=t.course_id WHERE (t.program_id IS NULL OR t.program_id=(SELECT program_id FROM students WHERE id=?)) ORDER BY day_of_week,start_time',
+      [student.id]
+    );
+    const [academicCalendar]: any = await pool.query(
+      "SELECT * FROM academic_calendar WHERE status='published' ORDER BY starts_on"
+    );
+    const [exams]: any = await pool.query(
+      "SELECT e.*,c.title AS course,c.code AS course_code FROM exam_schedule e JOIN courses c ON c.id=e.course_id WHERE e.status='published' AND (e.program_id IS NULL OR e.program_id=(SELECT program_id FROM students WHERE id=?)) ORDER BY e.exam_date,e.start_time",
       [student.id]
     );
     const [resources]: any = await pool.query(
@@ -511,13 +788,17 @@ router.get('/student/dashboard', allowRoles('student'), async (req: AuthRequest,
     res.json({
       courses,
       stats: {
-        average: grades.average ? Number(grades.average).toFixed(2) : '—',
+        average: grades.average !== null && grades.average !== undefined
+          ? Number(grades.average).toFixed(2)
+          : '—',
         grades: grades.count,
         attendance: attendance.count,
         absences: attendance.absences || 0,
       },
       grades: results,
       schedule,
+      academicCalendar,
+      exams,
       resources,
     });
   } catch (e) {
@@ -633,7 +914,22 @@ router.get('/student/profile', allowRoles('student'), async (req: AuthRequest, r
       'SELECT id,section,category,title,details,academic_year FROM student_profile_items WHERE student_id=? ORDER BY section,academic_year DESC,id',
       [me.id]
     );
-    res.json({ student: me, items });
+    const [publishedLife]: any = await pool.query(
+      "SELECT id,section,title,description FROM student_life WHERE status='published' ORDER BY sort_order,id"
+    );
+    const lifeItems = publishedLife.map((item: any) => ({
+      id: `life-${item.id}`,
+      section: 'vie_etudiante',
+      category: ['sport', 'musique', 'art', 'club', 'association', 'loisir', 'benevolat'].includes(
+        String(item.section).toLowerCase()
+      )
+        ? String(item.section).toLowerCase()
+        : 'autre',
+      title: item.title,
+      details: item.description,
+      academic_year: null,
+    }));
+    res.json({ student: me, items: [...items, ...lifeItems] });
   } catch {
     res.status(500).json({ message: 'Profil indisponible.' });
   }

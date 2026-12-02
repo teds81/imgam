@@ -2,10 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import { pool } from '../db';
 import { parseBulletinPages, LIFE_CATEGORIES } from './bulletin-parser';
+import { extractDocument } from './content-import.service';
 import { normalizeMatricule } from '../matricule';
-
-// pdf-parse v2 : API par classe (PDFParse), plus de fonction par défaut.
-const { PDFParse } = require('pdf-parse');
 
 const normalize = (value: string) =>
   String(value || '')
@@ -107,19 +105,14 @@ async function rememberMatricule(
 export class BulletinImportService {
   static async extractPages(filePath: string): Promise<string[]> {
     const buffer = fs.readFileSync(filePath);
-    const parser = new PDFParse({ data: buffer });
     try {
-      const result = await parser.getText();
-      if (Array.isArray(result.pages) && result.pages.length) {
-        return result.pages.map((p: any) => String(p.text || ''));
-      }
+      const result = await extractDocument(buffer);
+      if (result.pages.length) return result.pages;
       return String(result.text || '').split('\f');
     } catch (error: any) {
       throw new Error(
         'Fichier PDF illisible ou corrompu. Réexportez-le depuis votre logiciel et réessayez.'
       );
-    } finally {
-      await parser.destroy().catch(() => undefined);
     }
   }
 
@@ -136,7 +129,7 @@ export class BulletinImportService {
       const chars = pages.join('').replace(/\s/g, '').length;
       if (chars < 40) {
         throw new Error(
-          "Aucun texte exploitable : ce PDF semble être un scan (image). L'import automatique nécessite un PDF généré par ordinateur."
+          'Aucun texte lisible dans ce PDF. Vérifiez sa qualité ou saisissez manuellement les informations reconnues.'
         );
       }
 

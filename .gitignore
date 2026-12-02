@@ -27,6 +27,7 @@ Thumbs.db
 documents-test/
 server/uploads/*
 !server/uploads/.gitkeep
+server/tesseract-cache/
 
 # Sauvegardes de bases de données
 imgam_school.sql

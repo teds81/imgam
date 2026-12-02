@@ -40,6 +40,7 @@ import {
 } from 'lucide-react';
 import { api, logout, token } from './lib/api';
 import BulletinImport from './components/BulletinImport';
+import ContentImportAssistant from './components/ContentImportAssistant';
 import StudentRegister from './components/StudentRegister';
 import StudentProfile from './components/StudentProfile';
 import InstitutPage, { ProgramHeads } from './components/InstitutPage';
@@ -278,17 +279,30 @@ function PartnersSection() {
   useEffect(() => {
     const defaults = [
       { id: 1, name: 'IDEA', website: 'https://e-ideacore.com/', logo_url: A + 'partner-idea.png' },
-      { id: 2, name: 'Soaranty', website: 'https://soaranty-srty.com/', logo_url: A + 'partner-soaranty.png' },
+      {
+        id: 2,
+        name: 'Soaranty',
+        website: 'https://soaranty-srty.com/',
+        logo_url: A + 'partner-soaranty.png',
+      },
       { id: 3, name: 'Star Dust Event', website: '', logo_url: A + 'partner-stardust.png' },
       { id: 4, name: 'Programme TRAIKEFA', website: '', logo_url: A + 'partner-traikefa.png' },
-      { id: 5, name: 'Plateforme Haricots du Vakinankaratra – SFMT', website: '', logo_url: A + 'partner-haricots.png' },
+      {
+        id: 5,
+        name: 'Plateforme Haricots du Vakinankaratra – SFMT',
+        website: '',
+        logo_url: A + 'partner-haricots.png',
+      },
     ];
     // Les logos manquants en base sont complétés avec les logos par défaut du même nom.
     const byName = new Map(defaults.map((d) => [d.name.toLowerCase(), d]));
     api<any[]>('/public/partners')
       .then((rows) => {
         const list = rows
-          .map((r) => ({ ...r, logo_url: r.logo_url || byName.get(String(r.name).toLowerCase())?.logo_url }))
+          .map((r) => ({
+            ...r,
+            logo_url: r.logo_url || byName.get(String(r.name).toLowerCase())?.logo_url,
+          }))
           .filter((r) => r.logo_url);
         setPartners(list.length ? list : defaults);
       })
@@ -339,16 +353,22 @@ function PartnersSection() {
       >
         <div
           className={'partners-track' + (jump ? ' no-anim' : '')}
-          style={slides ? { transform: `translateX(calc(${index} * var(--step) * -1))` } : undefined}
+          style={
+            slides ? { transform: `translateX(calc(${index} * var(--step) * -1))` } : undefined
+          }
         >
           {items.map((p, i) => {
-            const logo = (
-              <img src={p.logo_url} alt={'Logo ' + p.name} draggable={false} />
-            );
+            const logo = <img src={p.logo_url} alt={'Logo ' + p.name} draggable={false} />;
             return (
               <div className="partner-slide" key={i} aria-hidden={i >= total || undefined}>
                 {p.website ? (
-                  <a className="partner-logo-tile" href={p.website} target="_blank" rel="noreferrer" title={p.name}>
+                  <a
+                    className="partner-logo-tile"
+                    href={p.website}
+                    target="_blank"
+                    rel="noreferrer"
+                    title={p.name}
+                  >
                     {logo}
                   </a>
                 ) : (
@@ -421,7 +441,7 @@ function Home() {
           <p>
             Malagasy Mahay
             <br />
-            <strong>Mahavita Azy</strong>
+            <strong>Mahavita</strong>
           </p>
         </aside>
       </section>
@@ -868,7 +888,9 @@ const sections = [
   ['Notes & résultats', 'grades'],
   ['Import PDF', 'bulletins'],
   ['Présences', 'attendance'],
-  ['Emploi du temps', 'timetable'],
+  ['Cours & salles par jour', 'timetable'],
+  ['Calendrier académique', 'academic_calendar'],
+  ['Examens', 'exam_schedule'],
   ['Actualités', 'news'],
   ['Événements', 'events'],
   ['Partenaires', 'partners'],
@@ -907,7 +929,9 @@ const labels: Record<string, string> = {
   grades: 'Notes',
   bulletins: 'Import PDF',
   attendance: 'Présences',
-  timetable: 'Emploi du temps',
+  timetable: 'Cours & salles par jour',
+  academic_calendar: 'Calendrier académique',
+  exam_schedule: 'Examens',
   news: 'Actualités',
   events: 'Événements',
   partners: 'Partenaires',
@@ -921,6 +945,27 @@ const labels: Record<string, string> = {
   academic_years: 'Années académiques',
   audit_logs: 'Journal d’activité',
 };
+const IMPORTABLE_RESOURCES = [
+  'student_registry',
+  'students',
+  'programs',
+  'courses',
+  'enrollments',
+  'grades',
+  'attendance',
+  'timetable',
+  'academic_calendar',
+  'exam_schedule',
+  'news',
+  'events',
+  'partners',
+  'student_life',
+  'resources',
+  'pages',
+  'notifications',
+  'academic_years',
+  'course_assignments',
+];
 function Admin() {
   const nav = useNavigate();
   const [user, setUser] = useState<User | null>(null);
@@ -933,6 +978,10 @@ function Admin() {
   const [notice, setNotice] = useState('');
   const [uploading, setUploading] = useState(false);
   const [refs, setRefs] = useState<Record<string, [string, string][]>>({});
+  const [formSeed, setFormSeed] = useState<Record<string, string>>({});
+  const [seedVersion, setSeedVersion] = useState(0);
+  const [importOpen, setImportOpen] = useState(false);
+  const [demoLoading, setDemoLoading] = useState(false);
   useEffect(() => {
     if (!token()) {
       nav('/connexion');
@@ -957,9 +1006,64 @@ function Admin() {
     logout();
     nav('/');
   }
+  async function loadDemoSchedules() {
+    setDemoLoading(true);
+    try {
+      const result = await api<{ message: string }>('/admin/demo-schedules', { method: 'POST' });
+      setNotice(result.message);
+      setData(await api<any[]>(`/admin/${section}`));
+    } catch (error: any) {
+      setNotice(error.message || 'Impossible de charger les exemples de démonstration.');
+    } finally {
+      setDemoLoading(false);
+    }
+  }
+  async function clearActivityHistory() {
+    if (!window.confirm('Supprimer tout l’historique d’activité ? Cette action est définitive.'))
+      return;
+    try {
+      const result = await api<{ message: string }>('/admin/audit-logs', { method: 'DELETE' });
+      setNotice(result.message);
+      setData(await api<any[]>('/admin/audit_logs'));
+    } catch (error: any) {
+      setNotice(error.message || 'Impossible de supprimer l’historique.');
+    }
+  }
   const filtered = data.filter((x) =>
     JSON.stringify(x).toLowerCase().includes(query.toLowerCase())
   );
+  const visibleColumns: [string, string][] =
+    section === 'timetable'
+      ? [
+          ['course', 'Cours'],
+          ['program', 'Formation'],
+          ['day_of_week', 'Jour'],
+          ['start_time', 'Début'],
+          ['end_time', 'Fin'],
+          ['room', 'Salle de cours'],
+          ['teacher', 'Enseignant'],
+        ]
+      : section === 'exam_schedule'
+        ? [
+            ['course', 'Cours'],
+            ['program', 'Formation'],
+            ['exam_date', 'Date'],
+            ['start_time', 'Début'],
+            ['end_time', 'Fin'],
+            ['room', 'Salle d’examen'],
+            ['exam_type', 'Épreuve'],
+            ['status', 'Publication'],
+          ]
+        : Object.keys(filtered[0] || { id: 'ID' })
+            .slice(0, 7)
+            .map((key) => [key, key.replaceAll('_', ' ')]);
+  const adminCell = (row: any, key: string) => {
+    if (key === 'day_of_week')
+      return DAYS.find(([day]) => day === String(row[key]))?.[1] || row[key] || '—';
+    if (['start_time', 'end_time'].includes(key)) return row[key]?.slice(0, 5) || '—';
+    if (key === 'exam_date') return row[key]?.slice(0, 10) || '—';
+    return String(row[key] ?? '—').slice(0, 90);
+  };
   const fields: Record<string, [string, string][]> = {
     student_registry: [
       ['matricule', 'Matricule (5 chiffres, ex. 00001)'],
@@ -1069,8 +1173,38 @@ function Admin() {
       ['day_of_week', 'Jour de la semaine'],
       ['start_time', 'Heure de début'],
       ['end_time', 'Heure de fin'],
-      ['room', 'Salle'],
+      ['room', 'Salle de cours'],
       ['teacher', 'Enseignant'],
+    ],
+    academic_calendar: [
+      ['title', 'Intitulé'],
+      ['academic_year', 'Année académique'],
+      ['starts_on', 'Date de début'],
+      ['ends_on', 'Date de fin (facultatif)'],
+      ['description', 'Description'],
+      ['status', 'Publication (published/draft)'],
+    ],
+    exam_schedule: [
+      ['course_id', 'Cours'],
+      ['program_id', 'Formation (facultatif)'],
+      ['exam_date', 'Date de l’examen'],
+      ['start_time', 'Heure de début'],
+      ['end_time', 'Heure de fin'],
+      ['room', 'Salle d’examen'],
+      ['exam_type', 'Type d’examen'],
+      ['status', 'Publication (published/draft)'],
+    ],
+    academic_years: [
+      ['label', 'Année académique'],
+      ['starts_on', 'Date de début'],
+      ['ends_on', 'Date de fin'],
+      ['is_current', 'Année en cours (1 oui, 0 non)'],
+      ['status', 'Statut (planned/active/closed)'],
+    ],
+    course_assignments: [
+      ['course_id', 'Cours'],
+      ['student_id', 'Étudiant'],
+      ['academic_year', 'Année académique'],
     ],
     notifications: [
       ['title', 'Titre'],
@@ -1109,7 +1243,7 @@ function Admin() {
       setNotice(
         saved?.matricule
           ? `Compte étudiant créé. Numéro matricule à transmettre à l’étudiant : ${saved.matricule}`
-          : 'Enregistrement effectué.'
+          : saved?.message || 'Enregistrement effectué.'
       );
     } catch (e: any) {
       setNotice(e.message);
@@ -1243,6 +1377,34 @@ function Admin() {
                 />
               </div>
               <div className="toolbar-actions">
+                {user?.role === 'admin' && section === 'audit_logs' && (
+                  <button
+                    className="button danger"
+                    type="button"
+                    onClick={clearActivityHistory}
+                    title="Supprimer tout l’historique d’activité"
+                  >
+                    <Trash2 size={16} /> Supprimer l’historique
+                  </button>
+                )}
+                {user?.role === 'admin' &&
+                  [
+                    'students',
+                    'timetable',
+                    'academic_calendar',
+                    'exam_schedule',
+                    'student_life',
+                    'resources',
+                  ].includes(section) && (
+                    <button
+                      className="button secondary"
+                      type="button"
+                      onClick={loadDemoSchedules}
+                      disabled={demoLoading}
+                    >
+                      {demoLoading ? 'Chargement…' : 'Charger les données fictives de test'}
+                    </button>
+                  )}
                 {section === 'media' && (
                   <label className="button upload-button">
                     <Upload size={16} />
@@ -1262,6 +1424,8 @@ function Admin() {
                       className="button"
                       onClick={() => {
                         setEditing(null);
+                        setFormSeed({});
+                        setImportOpen(false);
                         loadRefs();
                         setModal(true);
                       }}
@@ -1269,8 +1433,35 @@ function Admin() {
                       <Plus size={16} /> Ajouter
                     </button>
                   )}
+                {IMPORTABLE_RESOURCES.includes(section) && fields[section] && (
+                  <button
+                    className="button secondary"
+                    onClick={() => {
+                      setEditing(null);
+                      setFormSeed({});
+                      setSeedVersion((n) => n + 1);
+                      setImportOpen(true);
+                      loadRefs();
+                      setModal(true);
+                    }}
+                  >
+                    <FileText size={16} /> Ajouter depuis PDF / texte
+                  </button>
+                )}
               </div>
             </div>
+            {section === 'timetable' && (
+              <p className="schedule-admin-note">
+                La salle est enregistrée pour chaque cours, jour et horaire. Ajouter la même plage
+                remplace la salle précédente.
+              </p>
+            )}
+            {section === 'exam_schedule' && (
+              <p className="schedule-admin-note">
+                La salle est enregistrée pour chaque examen, date et horaire. Ajouter la même plage
+                remplace la salle précédente.
+              </p>
+            )}
             {loading ? (
               <p>Chargement…</p>
             ) : section === 'media' ? (
@@ -1323,22 +1514,18 @@ function Admin() {
                 <table className="data-table">
                   <thead>
                     <tr>
-                      {Object.keys(filtered[0] || { id: 'ID' })
-                        .slice(0, 7)
-                        .map((k) => (
-                          <th key={k}>{k.replaceAll('_', ' ')}</th>
-                        ))}
+                      {visibleColumns.map(([key, label]) => (
+                        <th key={key}>{label}</th>
+                      ))}
                       <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
                     {filtered.map((row) => (
                       <tr key={row.id}>
-                        {Object.keys(filtered[0] || { id: 'id' })
-                          .slice(0, 7)
-                          .map((k) => (
-                            <td key={k}>{String(row[k] ?? '—').slice(0, 90)}</td>
-                          ))}
+                        {visibleColumns.map(([key]) => (
+                          <td key={key}>{adminCell(row, key)}</td>
+                        ))}
                         <td>
                           <div className="row-actions">
                             {fields[section] &&
@@ -1347,6 +1534,8 @@ function Admin() {
                                   title="Modifier"
                                   onClick={() => {
                                     setEditing(row);
+                                    setFormSeed({});
+                                    setImportOpen(false);
                                     loadRefs();
                                     setModal(true);
                                   }}
@@ -1414,7 +1603,12 @@ function Admin() {
         )}
         {modal && (
           <div className="modal-backdrop" onClick={() => setModal(false)}>
-            <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={save}>
+            <form
+              key={seedVersion}
+              className="modal"
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={save}
+            >
               <div className="modal-head">
                 <h2>
                   {editing ? 'Modifier' : 'Ajouter'} · {labels[section]}
@@ -1423,6 +1617,18 @@ function Admin() {
                   <X />
                 </button>
               </div>
+              {importOpen && !editing && (
+                <ContentImportAssistant
+                  resource={section}
+                  fields={fields[section] || []}
+                  refs={refs}
+                  onApply={(values) => {
+                    setFormSeed(values);
+                    setSeedVersion((n) => n + 1);
+                    setImportOpen(false);
+                  }}
+                />
+              )}
               {(fields[section] || [])
                 .filter(
                   ([key]) =>
@@ -1443,7 +1649,7 @@ function Admin() {
                       <select
                         name={key}
                         defaultValue={String(
-                          editing?.[key] ?? (key === 'section' ? 'galerie' : '')
+                          formSeed[key] ?? editing?.[key] ?? (key === 'section' ? 'galerie' : '')
                         )}
                         required={
                           (key === 'course_id' || key === 'student_id' || key === 'day_of_week') &&
@@ -1475,7 +1681,7 @@ function Admin() {
                       key={`${section}-${editing?.id ?? 'new'}-${key}`}
                       name={key}
                       label={label}
-                      defaultValue={editing?.[key] || ''}
+                      defaultValue={formSeed[key] ?? editing?.[key] ?? ''}
                       accept={key === 'file_url' ? 'image/*,video/*,application/pdf' : 'image/*'}
                     />
                   ) : (
@@ -1486,7 +1692,7 @@ function Admin() {
                       ) ? (
                         <textarea
                           name={key}
-                          defaultValue={editing?.[key] || ''}
+                          defaultValue={formSeed[key] ?? editing?.[key] ?? ''}
                           rows={key === 'body' || key === 'content' ? 6 : 3}
                         />
                       ) : (
@@ -1515,6 +1721,7 @@ function Admin() {
                                         'starts_on',
                                         'ends_on',
                                         'attendance_date',
+                                        'exam_date',
                                       ].includes(key)
                                     ? 'date'
                                     : ['start_time', 'end_time'].includes(key)
@@ -1536,7 +1743,8 @@ function Admin() {
                           defaultValue={
                             key === 'password'
                               ? ''
-                              : (editing?.[key] ??
+                              : (formSeed[key] ??
+                                editing?.[key] ??
                                 (key === 'role'
                                   ? 'staff'
                                   : key === 'status'
@@ -1549,6 +1757,8 @@ function Admin() {
                                           : section === 'news' ||
                                               section === 'student_life' ||
                                               section === 'events' ||
+                                              section === 'academic_calendar' ||
+                                              section === 'exam_schedule' ||
                                               section === 'programs' ||
                                               section === 'courses' ||
                                               section === 'pages'
@@ -1575,12 +1785,16 @@ function Admin() {
                               'course_id',
                               'score',
                               'attendance_date',
+                              'starts_on',
+                              'exam_date',
                               'day_of_week',
                               'start_time',
                               'end_time',
                               'label',
                             ].includes(key) ||
-                              (key === 'matricule' && section === 'student_registry')) &&
+                              (key === 'matricule' && section === 'student_registry') ||
+                              (key === 'room' &&
+                                ['timetable', 'exam_schedule'].includes(section))) &&
                             !(editing && key === 'password')
                           }
                         />
@@ -1605,11 +1819,20 @@ function Dashboard({ onSelect }: { onSelect: (s: string) => void }) {
   const [stats, setStats] = useState<any[]>([]);
   useEffect(() => {
     Promise.all(
-      ['students', 'programs', 'courses', 'enrollments', 'news', 'events', 'partners', 'media', 'messages'].map(
-        (k) =>
-          api<any[]>(`/admin/${k}`)
-            .then((v) => ({ key: k, count: v.length }))
-            .catch(() => ({ key: k, count: 0 }))
+      [
+        'students',
+        'programs',
+        'courses',
+        'enrollments',
+        'news',
+        'events',
+        'partners',
+        'media',
+        'messages',
+      ].map((k) =>
+        api<any[]>(`/admin/${k}`)
+          .then((v) => ({ key: k, count: v.length }))
+          .catch(() => ({ key: k, count: 0 }))
       )
     ).then(setStats);
   }, []);
@@ -1620,7 +1843,7 @@ function Dashboard({ onSelect }: { onSelect: (s: string) => void }) {
     enrollments: 'Inscriptions',
     news: 'Actualités',
     events: 'Événements',
-  partners: 'Partenaires',
+    partners: 'Partenaires',
     media: 'Médias',
     messages: 'Messages reçus',
   };
@@ -1657,7 +1880,7 @@ function Dashboard({ onSelect }: { onSelect: (s: string) => void }) {
             ['Inscriptions', 'enrollments'],
             ['Notes et présences', 'grades'],
             ['Import PDF', 'bulletins'],
-            ['Emploi du temps', 'timetable'],
+            ['Cours & salles par jour', 'timetable'],
           ].map(([n, k]) => (
             <button onClick={() => onSelect(k)} key={k}>
               <span>
@@ -1696,12 +1919,15 @@ function Student() {
   const nav = useNavigate();
   const [user, setUser] = useState<any>(null);
   const [data, setData] = useState<any>(null);
+  const [dashboardError, setDashboardError] = useState('');
   const [notifications, setNotifications] = useState<any[]>([]);
   const [report, setReport] = useState<any>(null);
   const [documents, setDocuments] = useState<any[]>([]);
   const [docNotice, setDocNotice] = useState('');
   const [deletingDoc, setDeletingDoc] = useState<number | null>(null);
   const [cards, setCards] = useState<any[]>([]);
+  const [profile, setProfile] = useState<any>(null);
+  const [profileItems, setProfileItems] = useState<any[]>([]);
   useEffect(() => {
     if (!token()) {
       nav('/connexion');
@@ -1710,9 +1936,29 @@ function Student() {
     api('/student/me')
       .then(setUser)
       .catch(() => {});
-    api('/student/dashboard')
-      .then(setData)
+    api('/student/profile')
+      .then((value: any) => {
+        setProfile(value.student);
+        setProfileItems(Array.isArray(value.items) ? value.items : []);
+      })
       .catch(() => {});
+    api('/student/dashboard')
+      .then((value) => {
+        setData(value);
+        setDashboardError('');
+      })
+      .catch((e: any) => setDashboardError(e.message || 'Le tableau de bord ne peut pas être chargé.'));
+    const refreshSchedules = () => {
+      api<{ schedule: any[]; exams: any[] }>('/student/schedules')
+        .then((latest) =>
+          setData((current: any) =>
+            current ? { ...current, schedule: latest.schedule, exams: latest.exams } : current
+          )
+        )
+        .catch((e: any) => setDashboardError(e.message || 'Les emplois du temps ne peuvent pas être chargés.'));
+    };
+    const scheduleRefresh = window.setInterval(refreshSchedules, 60_000);
+    window.addEventListener('focus', refreshSchedules);
     api<any[]>('/student/notifications')
       .then(setNotifications)
       .catch(() => {});
@@ -1725,6 +1971,10 @@ function Student() {
     api<any[]>('/student/report-cards')
       .then(setCards)
       .catch(() => {});
+    return () => {
+      window.clearInterval(scheduleRefresh);
+      window.removeEventListener('focus', refreshSchedules);
+    };
   }, []);
   async function deleteStudentDocument(doc: any) {
     if (!confirm(`Supprimer « ${doc.title} » ? Cette action est définitive.`)) return;
@@ -1785,6 +2035,11 @@ function Student() {
         </div>
       </header>
       <main className="student-main">
+        {dashboardError && (
+          <p className="notice error" role="alert">
+            Les données académiques ne sont pas chargées : {dashboardError}. Contactez l’administration.
+          </p>
+        )}
         <div className="student-welcome">
           <div>
             <p className="eyebrow">ESPACE PERSONNEL</p>
@@ -1819,6 +2074,23 @@ function Student() {
             <b>{user?.academic_year || '—'}</b>
           </div>
         </div>
+        {profileItems.length > 0 && (
+          <section className="dash-panel" aria-labelledby="student-profile-items-title">
+            <h3 id="student-profile-items-title">Mon parcours et ma vie étudiante</h3>
+            <p className="muted">{profile?.program || 'Parcours IMGAM'}</p>
+            <div className="result-list">
+              {profileItems.map((item: any) => (
+                <article className="result-row" key={item.id}>
+                  <span>
+                    <b>{item.title}</b>
+                    {item.details && <small>{item.details}</small>}
+                  </span>
+                  <small>{[item.category, item.academic_year].filter(Boolean).join(' · ')}</small>
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
         <div className="student-stats">
           {[
             ['Moyenne générale', data?.stats?.average ?? '—'],
@@ -1870,14 +2142,18 @@ function Student() {
             </h3>
             {data?.schedule?.length ? (
               data.schedule.map((s: any) => (
-                <div className="result-row" key={s.id}>
+                <div className="result-row student-schedule-row" key={s.id}>
                   <span>
                     {
                       ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'][
                         Number(s.day_of_week) % 7
                       ]
                     }{' '}
-                    · {s.course} · {s.room || 'Salle à confirmer'}
+                    · {s.course}
+                    {s.course_code?.startsWith('DEMO-') && <small>Exemple fictif de test</small>}
+                    <small>
+                      <MapPin size={12} /> Salle de cours : {s.room || 'à confirmer'}
+                    </small>
                   </span>
                   <b>
                     {s.start_time?.slice(0, 5)} – {s.end_time?.slice(0, 5)}
@@ -1886,6 +2162,55 @@ function Student() {
               ))
             ) : (
               <p className="muted">Votre emploi du temps sera affiché ici dès sa publication.</p>
+            )}
+          </div>
+        </div>
+        <div className="dashboard-columns">
+          <div className="dash-panel">
+            <h3>
+              <CalendarDays /> Calendrier académique
+            </h3>
+            {data?.academicCalendar?.length ? (
+              data.academicCalendar.map((item: any) => (
+                <div className="result-row" key={item.id}>
+                  <span>
+                    {item.title}
+                    {item.description ? <small className="muted">{item.description}</small> : null}
+                  </span>
+                  <b>
+                    {item.starts_on?.slice(0, 10)}
+                    {item.ends_on ? ` – ${item.ends_on.slice(0, 10)}` : ''}
+                  </b>
+                </div>
+              ))
+            ) : (
+              <p className="muted">Le calendrier académique sera affiché dès sa publication.</p>
+            )}
+          </div>
+          <div className="dash-panel">
+            <h3>
+              <GraduationCap /> Emploi des examens
+            </h3>
+            {data?.exams?.length ? (
+              data.exams.map((exam: any) => (
+                <div className="result-row student-schedule-row" key={exam.id}>
+                  <span>
+                    {exam.course} · {exam.exam_type || 'Examen'}
+                    {exam.course_code?.startsWith('DEMO-') && <small>Exemple fictif de test</small>}
+                    <small>
+                      <MapPin size={12} /> Salle d’examen : {exam.room || 'à confirmer'}
+                    </small>
+                  </span>
+                  <b>
+                    {exam.exam_date?.slice(0, 10)} · {exam.start_time?.slice(0, 5)}–
+                    {exam.end_time?.slice(0, 5)}
+                  </b>
+                </div>
+              ))
+            ) : (
+              <p className="muted">
+                Les dates et salles d’examen seront affichées dès leur publication.
+              </p>
             )}
           </div>
         </div>
@@ -2072,15 +2397,49 @@ export default function App() {
   // charge les blocs affichés plus tard (données chargées par l'API, changement de page).
   useLayoutEffect(() => {
     const SELECTOR = [
-      '.hero-copy', '.hero-art', '.hero-photo', '.section-title', '.feature-card',
-      '.program-card', '.domain-card', '.news-card', '.partners-carousel', '.quickfacts > *',
-      '.campus', '.quote', '.contact-band > *', '.timeline', '.mission-card', '.person-card',
-      '.president-card', '.step', '.intro > *', '.page-banner > *', '.adm-card', '.adm-highlights > *',
-      '.adm-system > *', '.adm-grades > *', '.adm-calendar > *', '.life-block > *', '.life-gallery > *',
-      '.life-ceremony > *', '.contact-layout > *', '.institute-location > *', '.mission-grid',
-      '.people-subtitle', '.dash-panel', '.stat-card', '.student-stat', '.welcome-panel', '.reg-card',
-      '.insc-section', '.insc-wrap > *', '.dashboard-columns > *', '.section-wrap.narrow > *',
-      '.rounded-photo', '.admin-toolbar',
+      '.hero-copy',
+      '.hero-art',
+      '.hero-photo',
+      '.section-title',
+      '.feature-card',
+      '.program-card',
+      '.domain-card',
+      '.news-card',
+      '.partners-carousel',
+      '.quickfacts > *',
+      '.campus',
+      '.quote',
+      '.contact-band > *',
+      '.timeline',
+      '.mission-card',
+      '.person-card',
+      '.president-card',
+      '.step',
+      '.intro > *',
+      '.page-banner > *',
+      '.adm-card',
+      '.adm-highlights > *',
+      '.adm-system > *',
+      '.adm-grades > *',
+      '.adm-calendar > *',
+      '.life-block > *',
+      '.life-gallery > *',
+      '.life-ceremony > *',
+      '.contact-layout > *',
+      '.institute-location > *',
+      '.mission-grid',
+      '.people-subtitle',
+      '.dash-panel',
+      '.stat-card',
+      '.student-stat',
+      '.welcome-panel',
+      '.reg-card',
+      '.insc-section',
+      '.insc-wrap > *',
+      '.dashboard-columns > *',
+      '.section-wrap.narrow > *',
+      '.rounded-photo',
+      '.admin-toolbar',
     ].join(',');
     const reduced = false; // les animations font partie du design du site
     const supported = typeof IntersectionObserver !== 'undefined';
